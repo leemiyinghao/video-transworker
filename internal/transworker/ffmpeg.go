@@ -228,9 +228,12 @@ func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePat
 		"c:s":            "copy",
 		"map:a":          "0:a?",
 		"map:s":          "0:s?",
-		"async_depth":    "8",
+		"async_depth":    "4",
 		"b:v":            strconv.Itoa(int(maxBitrate)/1000) + "k",
 		"maxrate":        strconv.Itoa(int(maxBitrate)/1000) + "k",
+		"bufsize":        strconv.Itoa(int(maxBitrate)/500) + "k",
+		"tiles":          "2x2",
+		"level":          "5.2",
 	}
 	if !needCPUProcessing {
 		outputKwargs["map:v"] = "0:v:0"
@@ -277,9 +280,12 @@ func multiFileFFPipeline(ctx context.Context, inputFilePaths []string, outputFil
 			"c:a":            "aac",
 			"global_quality": strconv.Itoa(globalQuality),
 			"rc_mode":        "QVBR",
-			"async_depth":    "8",
+			"async_depth":    "4",
 			"b:v":            fmt.Sprintf("%dk", maxBitrate/1000),
 			"maxrate":        fmt.Sprintf("%dk", maxBitrate/1000),
+			"bufsize":        fmt.Sprintf("%dk", maxBitrate/500),
+			"tiles":          "2x2",
+			"level":          "5.2",
 		},
 	).OverWriteOutput().Run()
 }
