@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path"
+	"sort"
 	"strings"
 
 	"github.com/leemiyinghao/video-transworker/internal/transworker"
@@ -83,6 +85,26 @@ func (c *CliConfig) asTWConfig() transworker.TransWorkerOptions {
 
 const validExtensions = ".mp4 .mkv .avi .mov"
 
+type failedFile struct {
+	path string
+	err  error
+}
+
+func writeFailedFileReport(w io.Writer, failures []failedFile) {
+	if len(failures) == 0 {
+		fmt.Fprintln(w, "Final report: no files failed.")
+		return
+	}
+
+	sort.Slice(failures, func(i, j int) bool {
+		return failures[i].path < failures[j].path
+	})
+	fmt.Fprintf(w, "Final report: %d file(s) failed:\n", len(failures))
+	for _, failure := range failures {
+		fmt.Fprintf(w, "- %s: %v\n", failure.path, failure.err)
+	}
+}
+
 func dispatchAndWait(rootPath string, conf *CliConfig) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -91,6 +113,7 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 		conf.asTWConfig(),
 	)
 	remainingCount := 0
+	failures := make([]failedFile, 0)
 
 	// debug print the config
 	fmt.Printf("Config: %+v\n", conf)
@@ -147,15 +170,16 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 		),
 	)
 
-
 	logger := log.New(p, "[LOG] ", log.LstdFlags)
 	// print progress bar while wait for wg
 	for range remainingCount {
 		empied, result := tw.WaitTask(ctx)
 		if empied {
 			// no more task, just break the loop
-			return
+			break
 		}
+		// Every result represents a completed task, including failures.
+		bar.Increment()
 		if result.Err != nil {
 			for _, info := range result.OriginalFiles {
 				logger.Printf("%s transcoding failed, codec: %s, resolution: %dx%d, fps: %.2f, bitrate: %d\n",
@@ -166,12 +190,14 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 					info.Fps,
 					info.Bitrate,
 				)
+				failures = append(failures, failedFile{
+					path: info.FilePath,
+					err:  result.Err,
+				})
 			}
 			logger.Printf("Error transcoding files: %v\n", result.Err)
 			continue
 		}
-		// update mbp progress bar
-		bar.Increment()
 		// log the transcoding result
 		for _, info := range result.TranscodedFiles {
 			logger.Printf("%s finished, codec: %s, resolution: %dx%d, fps: %.2f, bitrate: %d\n",
@@ -186,4 +212,5 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 	}
 	p.Shutdown()
 	p.Wait()
+	writeFailedFileReport(os.Stderr, failures)
 }
