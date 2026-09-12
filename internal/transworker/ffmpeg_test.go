@@ -6,6 +6,35 @@ import (
 	"testing"
 )
 
+func TestTargetEncoder(t *testing.T) {
+	if got := targetEncoder(CodecAV1); got != "av1_vaapi" {
+		t.Errorf("targetEncoder(av1) = %q", got)
+	}
+	if got := targetEncoder(CodecHEVC); got != "hevc_vaapi" {
+		t.Errorf("targetEncoder(hevc) = %q", got)
+	}
+}
+
+func TestGlobalQualityFor(t *testing.T) {
+	tests := []struct {
+		codec Codec
+		level TargetQualityLevel
+		want  int
+	}{
+		{CodecAV1, TargetQualityLow, 100},
+		{CodecAV1, TargetQualityMedium, 60},
+		{CodecAV1, TargetQualityHigh, 40},
+		{CodecHEVC, TargetQualityLow, 36},
+		{CodecHEVC, TargetQualityMedium, 28},
+		{CodecHEVC, TargetQualityHigh, 20},
+	}
+	for _, test := range tests {
+		if got := globalQualityFor(test.codec, test.level); got != test.want {
+			t.Errorf("globalQualityFor(%q, %d) = %d, want %d", test.codec, test.level, got, test.want)
+		}
+	}
+}
+
 func TestMaxBitrateForQualityLevel(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -79,7 +108,7 @@ func TestFFMpegTransWorker_Transcode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Failed to read test asset: %v", err)
 			}
-			if err := os.WriteFile(testInputCopy, inputData, 0644); err != nil {
+			if err := os.WriteFile(testInputCopy, inputData, 0o644); err != nil {
 				t.Fatalf("Failed to copy test asset to temp dir: %v", err)
 			}
 

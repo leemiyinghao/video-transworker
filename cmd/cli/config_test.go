@@ -51,12 +51,13 @@ func TestLoadConfig(t *testing.T) {
 		yamlContent := `
 merge_files: true
 max_fps: 30
+target_codec: hevc
 max_resolution:
   width: 1920
   height: 1080
 skip_codecs: ["h264"]
 `
-		if err := os.WriteFile(configPath, []byte(yamlContent), 0644); err != nil {
+		if err := os.WriteFile(configPath, []byte(yamlContent), 0o644); err != nil {
 			t.Fatalf("Failed to write temp config file: %v", err)
 		}
 
@@ -73,6 +74,9 @@ skip_codecs: ["h264"]
 		}
 		if config.MaxResolution.Height != 1080 {
 			t.Errorf("Expected Height 1080, got %d", config.MaxResolution.Height)
+		}
+		if config.TargetCodec != CodecHEVC {
+			t.Errorf("Expected target_codec hevc, got %q", config.TargetCodec)
 		}
 		if len(config.SkipCodecs) != 1 || config.SkipCodecs[0] != CodecH264 {
 			t.Errorf("Expected skip_codecs [h264], got %v", config.SkipCodecs)

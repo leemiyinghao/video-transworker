@@ -20,7 +20,7 @@ import (
 func main() {
 	var config string
 
-	var rootCmd = &cobra.Command{
+	rootCmd := &cobra.Command{
 		Use:   "transworker <path>",
 		Short: "Video transworker CLI",
 		Args:  cobra.ExactArgs(1),
@@ -61,6 +61,10 @@ func (c *CliConfig) asTWConfig() transworker.TransWorkerOptions {
 		Width:  c.MaxResolution.Width,
 		Height: c.MaxResolution.Height,
 	}
+	targetCodec := transworker.CodecAV1
+	if c.TargetCodec == CodecHEVC {
+		targetCodec = transworker.CodecHEVC
+	}
 	skipCodecs := make([]transworker.Codec, 0, len(c.SkipCodecs))
 	for _, codec := range c.SkipCodecs {
 		switch codec {
@@ -77,6 +81,7 @@ func (c *CliConfig) asTWConfig() transworker.TransWorkerOptions {
 	return transworker.TransWorkerOptions{
 		MaxConcurrency: c.MaxConcurrency,
 		TargetQuality:  targetQuality,
+		TargetCodec:    targetCodec,
 		MaxResolution:  maxResolution,
 		MaxFps:         c.MaxFps,
 		SkipCodecs:     skipCodecs,
@@ -157,7 +162,8 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 	}
 	p := mpb.New()
 	rootName := path.Base(rootPath)
-	bar := p.AddBar(int64(remainingCount),
+	bar := p.AddBar(
+		int64(remainingCount),
 		mpb.PrependDecorators(
 			decor.Name(fmt.Sprintf("[%s]", rootName), decor.WC{W: len(rootName) + 2, C: decor.DindentRight}),
 			decor.CountersNoUnit("%d / %d", decor.WCSyncSpace),
@@ -182,7 +188,8 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 		bar.Increment()
 		if result.Err != nil {
 			for _, info := range result.OriginalFiles {
-				logger.Printf("%s transcoding failed, codec: %s, resolution: %dx%d, fps: %.2f, bitrate: %d\n",
+				logger.Printf(
+					"%s transcoding failed, codec: %s, resolution: %dx%d, fps: %.2f, bitrate: %d\n",
 					path.Base(info.FilePath),
 					info.Codec,
 					info.Width,
@@ -200,7 +207,8 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 		}
 		// log the transcoding result
 		for _, info := range result.TranscodedFiles {
-			logger.Printf("%s finished, codec: %s, resolution: %dx%d, fps: %.2f, bitrate: %d\n",
+			logger.Printf(
+				"%s finished, codec: %s, resolution: %dx%d, fps: %.2f, bitrate: %d\n",
 				path.Base(info.FilePath),
 				info.Codec,
 				info.Width,

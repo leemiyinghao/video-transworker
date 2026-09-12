@@ -24,6 +24,7 @@ const (
 	CodecAV1     Codec = "av1"
 	CodecH264    Codec = "h264"
 	CodecH265    Codec = "h265"
+	CodecHEVC    Codec = "hevc"
 	CodecVP9     Codec = "vp9"
 	CodecUnknown Codec = "unknown"
 )
@@ -31,6 +32,7 @@ const (
 type TransWorkerOptions struct {
 	MaxConcurrency int
 	TargetQuality  TargetQualityLevel
+	TargetCodec    Codec
 	MaxResolution  MaxResolution
 	MaxFps         uint
 	SkipCodecs     []Codec
@@ -61,9 +63,7 @@ type TranscodingResult struct {
 	Err             error
 }
 
-var (
-	ErrNoFilesToTranscode = errors.New("no files to transcode")
-)
+var ErrNoFilesToTranscode = errors.New("no files to transcode")
 
 type TransWorker interface {
 	Dispatch(ctx context.Context, task TranscodingTaskInput) (bool, error)

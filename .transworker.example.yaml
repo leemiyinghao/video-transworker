@@ -5,6 +5,8 @@ merge_files: false
 # Target quality level for encoding. 
 # 0: Low, 1: Medium, 2: High
 target_quality: 1
+# Target video codec. Options: "av1" or "hevc".
+target_codec: "av1"
 
 # Maximum resolution constraints for the output video.
 max_resolution:

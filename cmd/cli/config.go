@@ -1,6 +1,10 @@
 package main
 
-import "github.com/spf13/viper"
+import (
+	"fmt"
+
+	"github.com/spf13/viper"
+)
 
 type TargetQualityLevel uint
 
@@ -22,11 +26,13 @@ const (
 	CodecH264 Codec = "h264"
 	CodecH265 Codec = "h265"
 	CodecVP9  Codec = "vp9"
+	CodecHEVC Codec = "hevc"
 )
 
 type CliConfig struct {
 	MergeFiles     bool               `mapstructure:"merge_files"`     // if true, first-level directories will be treated as groups, otherwise each file is a group
 	TargetQuality  TargetQualityLevel `mapstructure:"target_quality"`  // target quality level for encoding, default is medium.
+	TargetCodec    Codec              `mapstructure:"target_codec"`    // target video codec for encoding, default is AV1.
 	MaxResolution  MaxResolution      `mapstructure:"max_resolution"`  // maximum resolution for encoding, default is 3840x3840 (4K portrait or landscape)
 	MaxFps         uint               `mapstructure:"max_fps"`         // maximum frames per second for encoding, default is 60
 	MaxConcurrency int                `mapstructure:"max_concurrency"` // maximum number of concurrent encoding tasks, default is 2 for general GPU encoding pipelines.
@@ -39,6 +45,7 @@ func LoadConfig(configPath string) (*CliConfig, error) {
 	// Set defaults
 	v.SetDefault("merge_files", false)
 	v.SetDefault("target_quality", TargetQualityLevelMedium)
+	v.SetDefault("target_codec", CodecAV1)
 	v.SetDefault("max_resolution.width", 3840)
 	v.SetDefault("max_resolution.height", 3840)
 	v.SetDefault("max_fps", 60)
@@ -68,6 +75,11 @@ func LoadConfig(configPath string) (*CliConfig, error) {
 	var config CliConfig
 	if err := v.Unmarshal(&config); err != nil {
 		return nil, err
+	}
+	switch config.TargetCodec {
+	case CodecAV1, CodecHEVC:
+	default:
+		return nil, fmt.Errorf("unsupported target_codec %q: expected av1 or hevc", config.TargetCodec)
 	}
 
 	return &config, nil

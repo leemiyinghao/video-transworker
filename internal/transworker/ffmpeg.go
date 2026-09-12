@@ -109,16 +109,7 @@ func (w *FFMpegTransWorker) transcode(ctx context.Context, task ParsedTranscodin
 	outputFilePath, outputFileName := getOutputFilePathAndName(task.Files[0])
 	tempOutputFilePath := path.Join(tempOutputDir, outputFileName)
 
-	globalQuality := 60
-	// determine the global quality based on the target quality level and the max bitrate for the original files
-	switch w.options.TargetQuality {
-	case TargetQualityLow:
-		globalQuality = 100
-	case TargetQualityMedium:
-		globalQuality = 60
-	case TargetQualityHigh:
-		globalQuality = 40
-	}
+	globalQuality := globalQualityFor(w.options.TargetCodec, w.options.TargetQuality)
 
 	// transcode the files using ffmpeg, concatenate the input files if there are more than one, and output to the temp output file
 	transcodeErr := error(nil)
@@ -134,10 +125,10 @@ func (w *FFMpegTransWorker) transcode(ctx context.Context, task ParsedTranscodin
 		if task.Infos[task.Files[0]].Width > w.options.MaxResolution.Width || task.Infos[task.Files[0]].Height > w.options.MaxResolution.Height {
 			maxResolution = w.options.MaxResolution
 		}
-		transcodeErr = monoFileFFPipeline(ctx, task.Files[0], tempOutputFilePath, globalQuality, maxBitrateForQualityLevel(result.OriginalFiles[task.Files[0]], w.options.TargetQuality), float64(maxFps), maxResolution)
+		transcodeErr = monoFileFFPipeline(ctx, task.Files[0], tempOutputFilePath, globalQuality, maxBitrateForQualityLevel(result.OriginalFiles[task.Files[0]], w.options.TargetQuality), float64(maxFps), maxResolution, w.options.TargetCodec)
 	} else {
 		// always resize and change fps for multiple files to avoid issues when concatenating
-		transcodeErr = multiFileFFPipeline(ctx, task.Files, tempOutputFilePath, globalQuality, maxBitrateForQualityLevel(result.OriginalFiles[task.Files[0]], w.options.TargetQuality), float64(w.options.MaxFps), w.options.MaxResolution)
+		transcodeErr = multiFileFFPipeline(ctx, task.Files, tempOutputFilePath, globalQuality, maxBitrateForQualityLevel(result.OriginalFiles[task.Files[0]], w.options.TargetQuality), float64(w.options.MaxFps), w.options.MaxResolution, w.options.TargetCodec)
 	}
 
 	if transcodeErr != nil {
@@ -169,7 +160,7 @@ func (w *FFMpegTransWorker) transcode(ctx context.Context, task ParsedTranscodin
 	}
 	defer source.Close()
 
-	dest, err := os.OpenFile(outputFilePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+	dest, err := os.OpenFile(outputFilePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		result.Err = err
 		return result
@@ -204,7 +195,38 @@ func (w *FFMpegTransWorker) transcode(ctx context.Context, task ParsedTranscodin
 	return result
 }
 
-func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePath string, globalQuality int, maxBitrate uint, maxFps float64, maxResolution MaxResolution) error {
+func targetEncoder(codec Codec) string {
+	if codec == CodecHEVC {
+		return "hevc_vaapi"
+	}
+	return "av1_vaapi"
+}
+
+func globalQualityFor(codec Codec, level TargetQualityLevel) int {
+	if codec == CodecHEVC {
+		switch level {
+		case TargetQualityLow:
+			return 36
+		case TargetQualityMedium:
+			return 28
+		case TargetQualityHigh:
+			return 20
+		}
+		return 28
+	}
+
+	switch level {
+	case TargetQualityLow:
+		return 100
+	case TargetQualityMedium:
+		return 60
+	case TargetQualityHigh:
+		return 40
+	}
+	return 60
+}
+
+func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePath string, globalQuality int, maxBitrate uint, maxFps float64, maxResolution MaxResolution, targetCodec Codec) error {
 	needCPUProcessing := maxFps > 0 || (maxResolution.Width > 0 && maxResolution.Height > 0)
 	var input *ffmpeg.Stream
 	if needCPUProcessing {
@@ -221,7 +243,7 @@ func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePat
 	}
 
 	outputKwargs := ffmpeg.KwArgs{
-		"c:v":            "av1_vaapi",
+		"c:v":            targetEncoder(targetCodec),
 		"global_quality": strconv.Itoa(globalQuality),
 		"rc_mode":        "QVBR",
 		"c:a":            "copy",
@@ -232,15 +254,19 @@ func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePat
 		"b:v":            strconv.Itoa(int(maxBitrate)/1000) + "k",
 		"maxrate":        strconv.Itoa(int(maxBitrate)/1000) + "k",
 		"bufsize":        strconv.Itoa(int(maxBitrate)/500) + "k",
-		"tiles":          "2x2",
 		"level":          "5.2",
 	}
+	if targetCodec != CodecHEVC {
+		outputKwargs["tiles"] = "2x2"
+	}
+
 	if !needCPUProcessing {
 		outputKwargs["map:v"] = "0:v:0"
 	}
 
 	return ffmpeg.
-		OutputContext(ctx,
+		OutputContext(
+			ctx,
 			[]*ffmpeg.Stream{input},
 			outputFilePath,
 			outputKwargs,
@@ -249,7 +275,7 @@ func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePat
 		Run()
 }
 
-func multiFileFFPipeline(ctx context.Context, inputFilePaths []string, outputFilePath string, globalQuality int, maxBitrate uint, maxFps float64, maxResolution MaxResolution) error {
+func multiFileFFPipeline(ctx context.Context, inputFilePaths []string, outputFilePath string, globalQuality int, maxBitrate uint, maxFps float64, maxResolution MaxResolution, targetCodec Codec) error {
 	txtFile, _ := os.CreateTemp("", "ffmpeg_concat_*.txt")
 	defer os.Remove(txtFile.Name())
 	for _, path := range inputFilePaths {
@@ -272,21 +298,26 @@ func multiFileFFPipeline(ctx context.Context, inputFilePaths []string, outputFil
 	// Final Hardware Bridge
 	vProcessed = vProcessed.Filter("format", ffmpeg.Args{"nv12"}).Filter("hwupload", nil)
 
-	return ffmpeg.OutputContext(ctx,
+	outputKwargs := ffmpeg.KwArgs{
+		"c:v":            targetEncoder(targetCodec),
+		"c:a":            "aac",
+		"global_quality": strconv.Itoa(globalQuality),
+		"rc_mode":        "QVBR",
+		"async_depth":    "4",
+		"b:v":            fmt.Sprintf("%dk", maxBitrate/1000),
+		"maxrate":        fmt.Sprintf("%dk", maxBitrate/1000),
+		"bufsize":        fmt.Sprintf("%dk", maxBitrate/500),
+		"level":          "5.2",
+	}
+	if targetCodec != CodecHEVC {
+		outputKwargs["tiles"] = "2x2"
+	}
+
+	return ffmpeg.OutputContext(
+		ctx,
 		[]*ffmpeg.Stream{vProcessed, aInput.Audio()},
 		outputFilePath,
-		ffmpeg.KwArgs{
-			"c:v":            "av1_vaapi",
-			"c:a":            "aac",
-			"global_quality": strconv.Itoa(globalQuality),
-			"rc_mode":        "QVBR",
-			"async_depth":    "4",
-			"b:v":            fmt.Sprintf("%dk", maxBitrate/1000),
-			"maxrate":        fmt.Sprintf("%dk", maxBitrate/1000),
-			"bufsize":        fmt.Sprintf("%dk", maxBitrate/500),
-			"tiles":          "2x2",
-			"level":          "5.2",
-		},
+		outputKwargs,
 	).OverWriteOutput().Run()
 }
 
