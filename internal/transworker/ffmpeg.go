@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	ffmpeg "github.com/u2takey/ffmpeg-go"
 )
@@ -202,6 +203,13 @@ func targetEncoder(codec Codec) string {
 	return "av1_vaapi"
 }
 
+func hevcTagForOutput(codec Codec, outputFilePath string) string {
+	if codec == CodecHEVC && strings.EqualFold(path.Ext(outputFilePath), ".mp4") {
+		return "hvc1"
+	}
+	return ""
+}
+
 func globalQualityFor(codec Codec, level TargetQualityLevel) int {
 	if codec == CodecHEVC {
 		switch level {
@@ -226,53 +234,56 @@ func globalQualityFor(codec Codec, level TargetQualityLevel) int {
 	return 60
 }
 
-func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePath string, globalQuality int, maxBitrate uint, maxFps float64, maxResolution MaxResolution, targetCodec Codec) error {
-	needCPUProcessing := maxFps > 0 || (maxResolution.Width > 0 && maxResolution.Height > 0)
-	var input *ffmpeg.Stream
-	if needCPUProcessing {
-		input = ffmpeg.Input(inputFilePath, ffmpeg.KwArgs{"init_hw_device": "vaapi=gpu"})
-		if maxFps > 0 {
-			input = input.Filter("fps", ffmpeg.Args{fmt.Sprintf("fps=%f", maxFps)})
-		}
-		if maxResolution.Width > 0 && maxResolution.Height > 0 {
-			input = input.Filter("scale", ffmpeg.Args{fmt.Sprintf("w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease", maxResolution.Width, maxResolution.Height)})
-		}
-		input = input.Filter("format", ffmpeg.Args{"nv12"}).Filter("hwupload", nil) // Standard VAAPI bridge
-	} else {
-		input = ffmpeg.Input(inputFilePath, ffmpeg.KwArgs{"hwaccel": "vaapi", "hwaccel_device": "/dev/dri/renderD128", "hwaccel_output_format": "vaapi"})
-	}
-
+func monoFileFFOutput(ctx context.Context, input *ffmpeg.Stream, outputFilePath string, globalQuality int, maxBitrate uint, needVideoFilter bool, targetCodec Codec) *ffmpeg.Stream {
 	outputKwargs := ffmpeg.KwArgs{
 		"c:v":            targetEncoder(targetCodec),
 		"global_quality": strconv.Itoa(globalQuality),
 		"rc_mode":        "QVBR",
 		"c:a":            "copy",
 		"c:s":            "copy",
-		"map:a":          "0:a?",
-		"map:s":          "0:s?",
 		"async_depth":    "4",
 		"b:v":            strconv.Itoa(int(maxBitrate)/1000) + "k",
 		"maxrate":        strconv.Itoa(int(maxBitrate)/1000) + "k",
 		"bufsize":        strconv.Itoa(int(maxBitrate)/500) + "k",
 		"level":          "5.2",
 	}
+	if needVideoFilter {
+		outputKwargs["filter_hw_device"] = "gpu"
+		outputKwargs["map"] = []string{"0:a?", "0:s?"}
+	} else {
+		outputKwargs["map"] = []string{"0:v:0", "0:a?", "0:s?"}
+	}
 	if targetCodec != CodecHEVC {
 		outputKwargs["tiles"] = "2x2"
 	}
-
-	if !needCPUProcessing {
-		outputKwargs["map:v"] = "0:v:0"
+	if tag := hevcTagForOutput(targetCodec, outputFilePath); tag != "" {
+		outputKwargs["tag:v"] = tag
 	}
+	return ffmpeg.OutputContext(ctx, []*ffmpeg.Stream{input}, outputFilePath, outputKwargs).OverWriteOutput()
+}
 
-	return ffmpeg.
-		OutputContext(
-			ctx,
-			[]*ffmpeg.Stream{input},
-			outputFilePath,
-			outputKwargs,
-		).
-		OverWriteOutput().
-		Run()
+func monoFileFFInput(inputFilePath string, maxFps float64, maxResolution MaxResolution, targetCodec Codec) (*ffmpeg.Stream, bool) {
+	needVideoFilter := targetCodec == CodecHEVC || maxFps > 0 || (maxResolution.Width > 0 && maxResolution.Height > 0)
+	if needVideoFilter {
+		inputKwargs := ffmpeg.KwArgs{"init_hw_device": "vaapi=gpu:/dev/dri/renderD128"}
+		if targetCodec == CodecHEVC {
+			inputKwargs["reinit_filter:v:0"] = "0"
+		}
+		input := ffmpeg.Input(inputFilePath, inputKwargs)
+		if maxFps > 0 {
+			input = input.Filter("fps", ffmpeg.Args{fmt.Sprintf("fps=%f", maxFps)})
+		}
+		if maxResolution.Width > 0 && maxResolution.Height > 0 {
+			input = input.Filter("scale", ffmpeg.Args{fmt.Sprintf("w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease", maxResolution.Width, maxResolution.Height)})
+		}
+		return input.Filter("format", ffmpeg.Args{"nv12"}).Filter("hwupload", nil), true
+	}
+	return ffmpeg.Input(inputFilePath, ffmpeg.KwArgs{"hwaccel": "vaapi", "hwaccel_device": "/dev/dri/renderD128", "hwaccel_output_format": "vaapi"}), false
+}
+
+func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePath string, globalQuality int, maxBitrate uint, maxFps float64, maxResolution MaxResolution, targetCodec Codec) error {
+	input, needVideoFilter := monoFileFFInput(inputFilePath, maxFps, maxResolution, targetCodec)
+	return monoFileFFOutput(ctx, input, outputFilePath, globalQuality, maxBitrate, needVideoFilter, targetCodec).Run()
 }
 
 func multiFileFFPipeline(ctx context.Context, inputFilePaths []string, outputFilePath string, globalQuality int, maxBitrate uint, maxFps float64, maxResolution MaxResolution, targetCodec Codec) error {
@@ -284,7 +295,7 @@ func multiFileFFPipeline(ctx context.Context, inputFilePaths []string, outputFil
 	}
 	txtFile.Close()
 
-	vInput := ffmpeg.Input(txtFile.Name(), ffmpeg.KwArgs{"f": "concat", "safe": "0", "init_hw_device": "vaapi=gpu"})
+	vInput := ffmpeg.Input(txtFile.Name(), ffmpeg.KwArgs{"f": "concat", "safe": "0", "init_hw_device": "vaapi=gpu:/dev/dri/renderD128"})
 	aInput := ffmpeg.Input(txtFile.Name(), ffmpeg.KwArgs{"f": "concat", "safe": "0"})
 
 	// 3. Process the Video Branch
@@ -299,18 +310,22 @@ func multiFileFFPipeline(ctx context.Context, inputFilePaths []string, outputFil
 	vProcessed = vProcessed.Filter("format", ffmpeg.Args{"nv12"}).Filter("hwupload", nil)
 
 	outputKwargs := ffmpeg.KwArgs{
-		"c:v":            targetEncoder(targetCodec),
-		"c:a":            "aac",
-		"global_quality": strconv.Itoa(globalQuality),
-		"rc_mode":        "QVBR",
-		"async_depth":    "4",
-		"b:v":            fmt.Sprintf("%dk", maxBitrate/1000),
-		"maxrate":        fmt.Sprintf("%dk", maxBitrate/1000),
-		"bufsize":        fmt.Sprintf("%dk", maxBitrate/500),
-		"level":          "5.2",
+		"c:v":              targetEncoder(targetCodec),
+		"c:a":              "aac",
+		"filter_hw_device": "gpu",
+		"global_quality":   strconv.Itoa(globalQuality),
+		"rc_mode":          "QVBR",
+		"async_depth":      "4",
+		"b:v":              fmt.Sprintf("%dk", maxBitrate/1000),
+		"maxrate":          fmt.Sprintf("%dk", maxBitrate/1000),
+		"bufsize":          fmt.Sprintf("%dk", maxBitrate/500),
+		"level":            "5.2",
 	}
 	if targetCodec != CodecHEVC {
 		outputKwargs["tiles"] = "2x2"
+	}
+	if tag := hevcTagForOutput(targetCodec, outputFilePath); tag != "" {
+		outputKwargs["tag:v"] = tag
 	}
 
 	return ffmpeg.OutputContext(

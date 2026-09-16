@@ -3,7 +3,10 @@ package transworker
 import (
 	"os"
 	"path"
+	"strings"
 	"testing"
+
+	ffmpeg "github.com/u2takey/ffmpeg-go"
 )
 
 func TestTargetEncoder(t *testing.T) {
@@ -13,6 +16,82 @@ func TestTargetEncoder(t *testing.T) {
 	if got := targetEncoder(CodecHEVC); got != "hevc_vaapi" {
 		t.Errorf("targetEncoder(hevc) = %q", got)
 	}
+}
+
+func TestMonoFileFFOutputMapsVideoFirst(t *testing.T) {
+	for _, filtered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unfiltered", true: "filtered"}[filtered], func(t *testing.T) {
+			inputKwargs := ffmpeg.KwArgs{}
+			if filtered {
+				inputKwargs["init_hw_device"] = "vaapi=gpu:/dev/dri/renderD128"
+			}
+			input := ffmpeg.Input("input.mp4", inputKwargs)
+			if filtered {
+				input = input.Filter("fps", ffmpeg.Args{"fps=30"})
+			}
+			args := monoFileFFOutput(t.Context(), input, "output.mp4", 60, 3000000, filtered, CodecHEVC).Compile().Args
+			var maps []string
+			for i, arg := range args[:len(args)-1] {
+				if arg == "-map" {
+					maps = append(maps, args[i+1])
+				}
+			}
+			if len(maps) == 0 || strings.Contains(maps[0], ":a") || strings.Contains(maps[0], ":s") {
+				t.Fatalf("video is not the first mapped stream: %v", maps)
+			}
+			if !filtered && maps[0] != "0:v:0" {
+				t.Fatalf("unfiltered video map = %q, want 0:v:0", maps[0])
+			}
+			if count := strings.Count(strings.Join(args, " "), "0:v:0"); count != btoi(!filtered) {
+				t.Fatalf("source video map count = %d, want %d: %v", count, btoi(!filtered), args)
+			}
+			if strings.Contains(strings.Join(args, " "), "scale_vaapi") {
+				t.Fatalf("unexpected software-to-VAAPI scaler in output command: %v", args)
+			}
+			tagIndex := -1
+			for i, arg := range args {
+				if arg == "-tag:v" {
+					tagIndex = i
+					break
+				}
+			}
+			if tagIndex < 0 || tagIndex+1 >= len(args) || args[tagIndex+1] != "hvc1" {
+				t.Fatalf("HEVC MP4 tag missing: %v", args)
+			}
+		})
+	}
+}
+
+func TestMonoFileFFInputUsesSoftwareUploadForHEVC(t *testing.T) {
+	input, filtered := monoFileFFInput("input.mp4", 0, MaxResolution{}, CodecHEVC)
+	if !filtered {
+		t.Fatal("HEVC input should use the filtered upload path")
+	}
+
+	args := monoFileFFOutput(t.Context(), input, "output.mp4", 60, 3000000, filtered, CodecHEVC).Compile().Args
+	command := strings.Join(args, " ")
+	for _, want := range []string{"-filter_hw_device gpu", "-init_hw_device vaapi=gpu:/dev/dri/renderD128", "-reinit_filter:v:0 0", "format=nv12", "hwupload", "-c:v hevc_vaapi"} {
+		if !strings.Contains(command, want) {
+			t.Fatalf("HEVC command missing %q: %v", want, args)
+		}
+	}
+	initIndex := strings.Index(command, "-init_hw_device vaapi=gpu:/dev/dri/renderD128")
+	filterDeviceIndex := strings.Index(command, "-filter_hw_device gpu")
+	if initIndex < 0 || filterDeviceIndex < initIndex {
+		t.Fatalf("filter device selected before initialization: %v", args)
+	}
+	for _, unwanted := range []string{"-hwaccel_output_format", "scale_vaapi", "0:v:0"} {
+		if strings.Contains(command, unwanted) {
+			t.Fatalf("HEVC command contains unwanted %q: %v", unwanted, args)
+		}
+	}
+}
+
+func btoi(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func TestGlobalQualityFor(t *testing.T) {
