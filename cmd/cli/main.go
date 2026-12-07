@@ -88,8 +88,6 @@ func (c *CliConfig) asTWConfig() transworker.TransWorkerOptions {
 	}
 }
 
-const validExtensions = ".mp4 .mkv .avi .mov"
-
 type failedFile struct {
 	path string
 	err  error
@@ -131,8 +129,8 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 			filteredFiles := make([]string, 0, len(files))
 			// we only accept video files, so we can filter the files by checking their extensions, this is a simple way to filter out non-video files and avoid unnecessary transcoding attempts.
 			for _, file := range files {
-				ext := path.Ext(file)
-				if strings.Contains(validExtensions, ext) {
+				switch strings.ToLower(path.Ext(file)) {
+				case ".mp4", ".mkv", ".avi", ".mov":
 					filteredFiles = append(filteredFiles, file)
 				}
 			}
@@ -147,7 +145,10 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 				if errors.Is(err, transworker.ErrNoFilesToTranscode) {
 					return nil
 				}
-				return err
+				for _, file := range filteredFiles {
+					failures = append(failures, failedFile{path: file, err: err})
+				}
+				return nil
 			}
 			if needTranscode {
 				remainingCount++

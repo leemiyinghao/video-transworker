@@ -55,6 +55,10 @@ type VideoInfo struct {
 	Height   uint
 	Fps      float64
 	Bitrate  uint64
+
+	hasAudio      bool
+	duration      float64
+	videoDuration float64
 }
 
 type TranscodingResult struct {

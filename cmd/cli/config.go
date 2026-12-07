@@ -76,6 +76,9 @@ func LoadConfig(configPath string) (*CliConfig, error) {
 	if err := v.Unmarshal(&config); err != nil {
 		return nil, err
 	}
+	if config.MaxConcurrency <= 0 {
+		return nil, fmt.Errorf("max_concurrency must be greater than zero, got %d", config.MaxConcurrency)
+	}
 	switch config.TargetCodec {
 	case CodecAV1, CodecHEVC:
 	default:

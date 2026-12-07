@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -100,4 +102,15 @@ skip_codecs: ["h264"]
 			t.Errorf("Expected 3 skip_codecs from example, got %d", len(config.SkipCodecs))
 		}
 	})
+}
+
+func TestLoadConfigRejectsNonpositiveConcurrency(t *testing.T) {
+	for _, concurrency := range []string{"0", "-1"} {
+		t.Setenv("TRANSWORKER_MAX_CONCURRENCY", concurrency)
+		_, err := LoadConfig("")
+		want := fmt.Sprintf("max_concurrency must be greater than zero, got %s", concurrency)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("LoadConfig error = %v, want %q", err, want)
+		}
+	}
 }
