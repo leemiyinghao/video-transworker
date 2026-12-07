@@ -117,6 +117,7 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 	)
 	remainingCount := 0
 	failures := make([]failedFile, 0)
+	cache := loadScanCache(conf)
 
 	// debug print the config
 	fmt.Printf("Config: %+v\n", conf)
@@ -137,6 +138,14 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 			if len(filteredFiles) == 0 {
 				return nil
 			}
+			var key string
+			var stamp fileStamp
+			if len(filteredFiles) == 1 {
+				key, stamp = stampFile(filteredFiles[0])
+				if cached, ok := cache.Files[key]; ok && cached == stamp {
+					return nil
+				}
+			}
 			taskInput := transworker.TranscodingTaskInput{
 				Files: filteredFiles,
 			}
@@ -152,6 +161,8 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 			}
 			if needTranscode {
 				remainingCount++
+			} else {
+				cache.record(key, stamp)
 			}
 			return nil
 		},
@@ -208,6 +219,7 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 		}
 		// log the transcoding result
 		for _, info := range result.TranscodedFiles {
+			cache.record(stampFile(info.FilePath))
 			logger.Printf(
 				"%s finished, codec: %s, resolution: %dx%d, fps: %.2f, bitrate: %d\n",
 				path.Base(info.FilePath),
@@ -221,5 +233,8 @@ func dispatchAndWait(rootPath string, conf *CliConfig) {
 	}
 	p.Shutdown()
 	p.Wait()
+	if err := cache.save(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error saving scan cache: %v\n", err)
+	}
 	writeFailedFileReport(os.Stderr, failures)
 }

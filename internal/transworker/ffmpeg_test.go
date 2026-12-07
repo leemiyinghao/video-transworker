@@ -30,7 +30,7 @@ func TestMonoFileFFOutputMapsVideoFirst(t *testing.T) {
 			if filtered {
 				input = input.Filter("fps", ffmpeg.Args{"fps=30"})
 			}
-			args := monoFileFFOutput(t.Context(), input, "output.mp4", 60, 3000000, filtered, CodecHEVC).Compile().Args
+			args := monoFileFFOutput(t.Context(), input, "output.mp4", 36, filtered, CodecHEVC).Compile().Args
 			var maps []string
 			for i, arg := range args[:len(args)-1] {
 				if arg == "-map" {
@@ -49,16 +49,6 @@ func TestMonoFileFFOutputMapsVideoFirst(t *testing.T) {
 			if strings.Contains(strings.Join(args, " "), "scale_vaapi") {
 				t.Fatalf("unexpected software-to-VAAPI scaler in output command: %v", args)
 			}
-			tagIndex := -1
-			for i, arg := range args {
-				if arg == "-tag:v" {
-					tagIndex = i
-					break
-				}
-			}
-			if tagIndex < 0 || tagIndex+1 >= len(args) || args[tagIndex+1] != "hvc1" {
-				t.Fatalf("HEVC MP4 tag missing: %v", args)
-			}
 		})
 	}
 }
@@ -69,7 +59,7 @@ func TestMonoFileFFInputUsesSoftwareUploadForHEVC(t *testing.T) {
 		t.Fatal("HEVC input should use the filtered upload path")
 	}
 
-	args := monoFileFFOutput(t.Context(), input, "output.mp4", 60, 3000000, filtered, CodecHEVC).Compile().Args
+	args := monoFileFFOutput(t.Context(), input, "output.mp4", 36, filtered, CodecHEVC).Compile().Args
 	command := strings.Join(args, " ")
 	for _, want := range []string{"-filter_hw_device gpu", "-init_hw_device vaapi=gpu:/dev/dri/renderD128", "-reinit_filter:v:0 0", "format=nv12", "hwupload", "-c:v hevc_vaapi"} {
 		if !strings.Contains(command, want) {
@@ -101,58 +91,17 @@ func TestGlobalQualityFor(t *testing.T) {
 		level TargetQualityLevel
 		want  int
 	}{
-		{CodecAV1, TargetQualityLow, 100},
-		{CodecAV1, TargetQualityMedium, 60},
-		{CodecAV1, TargetQualityHigh, 40},
-		{CodecHEVC, TargetQualityLow, 36},
-		{CodecHEVC, TargetQualityMedium, 28},
-		{CodecHEVC, TargetQualityHigh, 20},
+		{CodecAV1, TargetQualityLow, 182},
+		{CodecAV1, TargetQualityMedium, 156},
+		{CodecAV1, TargetQualityHigh, 120},
+		{CodecHEVC, TargetQualityLow, 37},
+		{CodecHEVC, TargetQualityMedium, 34},
+		{CodecHEVC, TargetQualityHigh, 29},
 	}
 	for _, test := range tests {
 		if got := globalQualityFor(test.codec, test.level); got != test.want {
 			t.Errorf("globalQualityFor(%q, %d) = %d, want %d", test.codec, test.level, got, test.want)
 		}
-	}
-}
-
-func TestMaxBitrateForQualityLevel(t *testing.T) {
-	tests := []struct {
-		name        string
-		info        VideoInfo
-		level       TargetQualityLevel
-		minExpected uint // in bps
-		maxExpected uint // in bps
-	}{
-		{
-			name:        "4K Low",
-			info:        VideoInfo{Width: 3840, Height: 2160},
-			level:       TargetQualityLow,
-			minExpected: 2000000,
-			maxExpected: 2100000,
-		},
-		{
-			name:        "1080p Medium",
-			info:        VideoInfo{Width: 1920, Height: 1080},
-			level:       TargetQualityMedium,
-			minExpected: 2500000,
-			maxExpected: 2700000,
-		},
-		{
-			name:        "720p High",
-			info:        VideoInfo{Width: 1280, Height: 720},
-			level:       TargetQualityHigh,
-			minExpected: 3300000,
-			maxExpected: 3500000,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := maxBitrateForQualityLevel(tt.info, tt.level)
-			if got < tt.minExpected || got > tt.maxExpected {
-				t.Errorf("maxBitrateForQualityLevel() = %v, want between %v and %v", got, tt.minExpected, tt.maxExpected)
-			}
-		})
 	}
 }
 

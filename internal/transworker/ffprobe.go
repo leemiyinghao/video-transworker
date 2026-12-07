@@ -13,12 +13,13 @@ import (
 	"github.com/vansante/go-ffprobe"
 )
 
-func peekVideoInfo(ctx context.Context, filePath string) (*VideoInfo, error) {
+func peekVideoInfo(ctx context.Context, filePath string, inputOptions ...string) (*VideoInfo, error) {
 	var probeData struct {
 		Format  *ffprobe.Format
 		Streams []struct {
 			ffprobe.Stream
-			Tags struct {
+			ExtradataSize int `json:"extradata_size"`
+			Tags          struct {
 				ffprobe.StreamTags
 				Duration string `json:"DURATION"`
 			} `json:"tags"`
@@ -29,7 +30,9 @@ func peekVideoInfo(ctx context.Context, filePath string) (*VideoInfo, error) {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(probeCtx, "ffprobe", "-v", "error", "-of", "json", "-show_format", "-show_streams", "-i", filePath)
+	args := []string{"-v", "error", "-of", "json", "-show_format", "-show_streams"}
+	args = append(args, inputOptions...)
+	cmd := exec.CommandContext(probeCtx, "ffprobe", append(args, "-i", filePath)...)
 	data, err := cmd.Output()
 	if err != nil {
 		if probeCtx.Err() != nil {
@@ -71,6 +74,8 @@ func peekVideoInfo(ctx context.Context, filePath string) (*VideoInfo, error) {
 		return nil, fmt.Errorf("invalid video dimensions in %q: %dx%d", filePath, video.Width, video.Height)
 	}
 	vi.Codec = parseCodec(video.CodecName)
+	vi.codecTag = video.CodecTagString
+	vi.extradataSize = video.ExtradataSize
 	vi.Width = uint(video.Width)
 	vi.Height = uint(video.Height)
 	rotation := video.Tags.Rotate
@@ -80,6 +85,7 @@ func peekVideoInfo(ctx context.Context, filePath string) (*VideoInfo, error) {
 			break
 		}
 	}
+	vi.rotation = rotation
 	if rotation%180 == 90 || rotation%180 == -90 {
 		vi.Width, vi.Height = vi.Height, vi.Width
 	}

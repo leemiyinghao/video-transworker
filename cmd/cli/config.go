@@ -37,6 +37,8 @@ type CliConfig struct {
 	MaxFps         uint               `mapstructure:"max_fps"`         // maximum frames per second for encoding, default is 60
 	MaxConcurrency int                `mapstructure:"max_concurrency"` // maximum number of concurrent encoding tasks, default is 2 for general GPU encoding pipelines.
 	SkipCodecs     []Codec            `mapstructure:"skip_codecs"`     // list of codecs to skip during encoding, e.g. ["h264", "vp9"], merge might still happen based on directories, but encoding will be skipped for files with these codecs.
+
+	configFile string
 }
 
 func LoadConfig(configPath string) (*CliConfig, error) {
@@ -75,6 +77,10 @@ func LoadConfig(configPath string) (*CliConfig, error) {
 	var config CliConfig
 	if err := v.Unmarshal(&config); err != nil {
 		return nil, err
+	}
+	config.configFile = v.ConfigFileUsed()
+	if config.configFile == "" {
+		config.configFile = ".transworker.yaml"
 	}
 	if config.MaxConcurrency <= 0 {
 		return nil, fmt.Errorf("max_concurrency must be greater than zero, got %d", config.MaxConcurrency)
