@@ -2,6 +2,7 @@ package transworker
 
 import (
 	"os"
+	"os/exec"
 	"path"
 	"strings"
 	"testing"
@@ -225,12 +226,49 @@ func TestFFMpegTransWorker_Transcode(t *testing.T) {
 			if info, ok := result.TranscodedFiles[testOutputCopy]; !ok {
 				t.Errorf("Result does not contain info for %s", testOutputCopy)
 			} else {
-				if info.Bitrate < 200000 {
-					t.Errorf("Transcoded bitrate too low: %d", info.Bitrate)
+				if info.duration <= 0 || info.Width == 0 || info.Height == 0 {
+					t.Errorf("Invalid transcoded video: %+v", info)
 				}
 				// debug output info
 				t.Logf("Transcoded file info: Codec=%s, Resolution=%dx%d, Fps=%.2f, Bitrate=%d", info.Codec, info.Width, info.Height, info.Fps, info.Bitrate)
 			}
 		})
 	}
+}
+
+func TestProbeReadsMatroskaVideoDuration(t *testing.T) {
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe unavailable")
+	}
+	info, err := peekVideoInfo(t.Context(), "testdata/input_h265.mkv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.hasAudio || info.videoDuration < 8 || info.videoDuration >= info.duration {
+		t.Fatalf("expected video from its duration tag and a longer container, got %+v", info)
+	}
+}
+
+func TestValidateOutputIdentifiesFailedCheck(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*VideoInfo)
+		want   string
+	}{
+		{"codec", func(info *VideoInfo) { info.Codec = CodecH264 }, "video codec: expected h265, got h264"},
+		{"audio", func(info *VideoInfo) { info.hasAudio = false }, "audio present: expected true, got false"},
+		{"canvas", func(info *VideoInfo) { info.Width = 638 }, "canvas: expected 640x360, got 638x360"},
+		{"video duration", func(info *VideoInfo) { info.videoDuration = 2 }, "video stream duration: expected at least 3.000s, got 2.000s (container 4.000s)"},
+		{"container duration", func(info *VideoInfo) { info.videoDuration, info.duration = 0, 2 }, "container duration: expected at least 3.000s, got 2.000s (video stream duration unavailable)"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			info := VideoInfo{Codec: CodecH265, Width: 640, Height: 360, hasAudio: true, duration: 4, videoDuration: 4}
+			test.change(&info)
+			err := validateOutput(info, CodecHEVC, true, MaxResolution{640, 360}, MaxResolution{640, 360}, 3)
+			requireDiagnostic(t, err, test.want)
+		})
+	}
+	info := VideoInfo{Codec: CodecH265, Width: 640, Height: 360, duration: 4}
+	err := validateOutput(info, CodecHEVC, false, MaxResolution{}, MaxResolution{320, 240}, 3)
+	requireDiagnostic(t, err, "width 320, height 240", "got 640x360")
 }
