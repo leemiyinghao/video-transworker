@@ -3,6 +3,7 @@ module github.com/leemiyinghao/video-transworker
 go 1.25.7
 
 require (
+	github.com/Eyevinn/mp4ff v0.64.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
 	github.com/u2takey/ffmpeg-go v0.5.0

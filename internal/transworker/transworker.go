@@ -45,6 +45,8 @@ type TranscodingTaskInput struct {
 type ParsedTranscodingTaskInput struct {
 	TranscodingTaskInput
 	Infos map[string]VideoInfo
+
+	hevcRepair *hevcRepair
 }
 
 type VideoInfo struct {
@@ -57,6 +59,9 @@ type VideoInfo struct {
 	Bitrate  uint64
 
 	hasAudio      bool
+	codecTag      string
+	extradataSize int
+	rotation      int
 	duration      float64
 	videoDuration float64
 }

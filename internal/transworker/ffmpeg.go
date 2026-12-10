@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -68,29 +67,27 @@ func (w *FFMpegTransWorker) parseTaskInput(ctx context.Context, task Transcoding
 		return nil, ErrNoFilesToTranscode
 	}
 
-	// check if the files need to be transcoded, if not, return the original files as transcoded files
-	needTranscode := len(task.Files) > 1 // if there are more than one file, we need to transcode to concatenate them into one file
-	if !needTranscode {
-		for _, videoInfo := range result.Infos {
-			if !slices.Contains(w.options.SkipCodecs, videoInfo.Codec) {
-				needTranscode = true
-				break
-			}
-			if exceedsResolution(videoInfo, w.options.MaxResolution) {
-				needTranscode = true
-				break
-			}
-			if w.options.MaxFps > 0 && videoInfo.Fps > float64(w.options.MaxFps) {
-				needTranscode = true
-				break
-			}
+	if len(task.Files) > 1 {
+		return &result, nil
+	}
+	info := result.Infos[task.Files[0]]
+	repairCandidate := w.options.TargetCodec == CodecHEVC && info.Codec == CodecH265 && isMP4(info.FilePath)
+	if (!repairCandidate && !slices.Contains(w.options.SkipCodecs, info.Codec)) ||
+		exceedsResolution(info, w.options.MaxResolution) ||
+		(w.options.MaxFps > 0 && info.Fps > float64(w.options.MaxFps)) {
+		return &result, nil
+	}
+	if repairCandidate {
+		repair, err := planHEVCRepair(ctx, info)
+		if err != nil {
+			return nil, fmt.Errorf("inspect HEVC MP4 %q: %w", info.FilePath, err)
+		}
+		if repair != nil {
+			result.hevcRepair = repair
+			return &result, nil
 		}
 	}
-	if !needTranscode {
-		return nil, nil
-	}
-
-	return &result, nil
+	return nil, nil
 }
 
 func (w *FFMpegTransWorker) transcode(ctx context.Context, task ParsedTranscodingTaskInput) TranscodingResult {
@@ -123,7 +120,16 @@ func (w *FFMpegTransWorker) transcode(ctx context.Context, task ParsedTranscodin
 		if exceedsResolution(first, maxResolution) || first.Width%2 != 0 || first.Height%2 != 0 {
 			scaleLimit = boundedResolution(first, maxResolution)
 		}
-		err = monoFileFFPipeline(ctx, first.FilePath, tempOutput, globalQuality, maxBitrateForQualityLevel(first, quality), fpsLimit, scaleLimit, codec)
+		if task.hevcRepair != nil {
+			err = repairHEVCMP4(ctx, first, tempOutput, *task.hevcRepair)
+		}
+		if task.hevcRepair == nil || (errors.Is(err, errHEVCNeedsEncode) && !slices.Contains(w.options.SkipCodecs, first.Codec)) {
+			repairErr := err
+			err = monoFileFFPipeline(ctx, first.FilePath, tempOutput, globalQuality, fpsLimit, scaleLimit, codec)
+			if err != nil {
+				err = errors.Join(repairErr, err)
+			}
+		}
 	} else {
 		var concatFps float64
 		for _, info := range task.Infos {
@@ -139,8 +145,7 @@ func (w *FFMpegTransWorker) transcode(ctx context.Context, task ParsedTranscodin
 		if maxFps > 0 {
 			concatFps = min(concatFps, maxFps)
 		}
-		canvasInfo := VideoInfo{Width: canvas.Width, Height: canvas.Height}
-		err = multiFileFFPipeline(ctx, task, tempOutput, globalQuality, maxBitrateForQualityLevel(canvasInfo, quality), concatFps, canvas, hasAudio, codec)
+		err = multiFileFFPipeline(ctx, task, tempOutput, globalQuality, concatFps, canvas, hasAudio, codec)
 	}
 	if err != nil {
 		result.Err = err
@@ -189,11 +194,15 @@ func (w *FFMpegTransWorker) transcode(ctx context.Context, task ParsedTranscodin
 	return result
 }
 
-func validateOutput(output VideoInfo, codec Codec, hasAudio bool, canvas, limit MaxResolution, minDuration float64) error {
-	expectedCodec := CodecAV1
+func encodedCodec(codec Codec) Codec {
 	if codec == CodecHEVC {
-		expectedCodec = CodecH265
+		return CodecH265
 	}
+	return CodecAV1
+}
+
+func validateOutput(output VideoInfo, codec Codec, hasAudio bool, canvas, limit MaxResolution, minDuration float64) error {
+	expectedCodec := encodedCodec(codec)
 	switch {
 	case output.Codec != expectedCodec:
 		return fmt.Errorf("output video codec: expected %s, got %s", expectedCodec, output.Codec)
@@ -250,56 +259,44 @@ func targetEncoder(codec Codec) string {
 	return "av1_vaapi"
 }
 
-func hevcTagForOutput(codec Codec, outputFilePath string) string {
-	if codec == CodecHEVC && strings.EqualFold(path.Ext(outputFilePath), ".mp4") {
-		return "hvc1"
-	}
-	return ""
-}
-
+// bench/vmaf.py checks these VAAPI quantizers against VMAF floors of 70, 80, and 90.
 func globalQualityFor(codec Codec, level TargetQualityLevel) int {
 	if codec == CodecHEVC {
 		switch level {
 		case TargetQualityLow:
-			return 36
+			return 37
 		case TargetQualityMedium:
-			return 28
+			return 34
 		case TargetQualityHigh:
-			return 20
+			return 29
 		}
-		return 28
+		return 34
 	}
 
 	switch level {
 	case TargetQualityLow:
-		return 100
+		return 182
 	case TargetQualityMedium:
-		return 60
+		return 156
 	case TargetQualityHigh:
-		return 40
+		return 120
 	}
-	return 60
+	return 156
 }
 
-func encoderArgs(outputFilePath string, globalQuality int, maxBitrate uint, targetCodec Codec) ffmpeg.KwArgs {
-	outputKwargs := ffmpeg.KwArgs{
+func encoderArgs(globalQuality int, targetCodec Codec) ffmpeg.KwArgs {
+	return ffmpeg.KwArgs{
 		"c:v":            targetEncoder(targetCodec),
 		"global_quality": strconv.Itoa(globalQuality),
-		"rc_mode":        "QVBR",
+		"rc_mode":        "CQP",
 		"async_depth":    "4",
-		"b:v":            strconv.Itoa(int(maxBitrate)/1000) + "k",
-		"maxrate":        strconv.Itoa(int(maxBitrate)/1000) + "k",
-		"bufsize":        strconv.Itoa(int(maxBitrate)/500) + "k",
-		"level":          "5.2",
+		// CQP has no target bitrate for automatic level estimation.
+		"level": "5.2",
 	}
-	if tag := hevcTagForOutput(targetCodec, outputFilePath); tag != "" {
-		outputKwargs["tag:v"] = tag
-	}
-	return outputKwargs
 }
 
-func monoFileFFOutput(ctx context.Context, input *ffmpeg.Stream, outputFilePath string, globalQuality int, maxBitrate uint, needVideoFilter bool, targetCodec Codec) *ffmpeg.Stream {
-	outputKwargs := encoderArgs(outputFilePath, globalQuality, maxBitrate, targetCodec)
+func monoFileFFOutput(ctx context.Context, input *ffmpeg.Stream, outputFilePath string, globalQuality int, needVideoFilter bool, targetCodec Codec) *ffmpeg.Stream {
+	outputKwargs := encoderArgs(globalQuality, targetCodec)
 	outputKwargs["c:a"] = "copy"
 	outputKwargs["c:s"] = "copy"
 	if needVideoFilter {
@@ -308,7 +305,7 @@ func monoFileFFOutput(ctx context.Context, input *ffmpeg.Stream, outputFilePath 
 	} else {
 		outputKwargs["map"] = []string{"0:v:0", "0:a?", "0:s?"}
 	}
-	return ffmpeg.OutputContext(ctx, []*ffmpeg.Stream{input}, outputFilePath, outputKwargs).OverWriteOutput()
+	return ffmpeg.OutputContext(ctx, []*ffmpeg.Stream{input}, outputFilePath, outputKwargs)
 }
 
 func monoFileFFInput(inputFilePath string, maxFps float64, maxResolution MaxResolution, targetCodec Codec) (*ffmpeg.Stream, bool) {
@@ -330,13 +327,13 @@ func monoFileFFInput(inputFilePath string, maxFps float64, maxResolution MaxReso
 	return ffmpeg.Input(inputFilePath, ffmpeg.KwArgs{"hwaccel": "vaapi", "hwaccel_device": "/dev/dri/renderD128", "hwaccel_output_format": "vaapi"}), false
 }
 
-func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePath string, globalQuality int, maxBitrate uint, maxFps float64, maxResolution MaxResolution, targetCodec Codec) error {
+func monoFileFFPipeline(ctx context.Context, inputFilePath string, outputFilePath string, globalQuality int, maxFps float64, maxResolution MaxResolution, targetCodec Codec) error {
 	input, needVideoFilter := monoFileFFInput(inputFilePath, maxFps, maxResolution, targetCodec)
-	output := monoFileFFOutput(ctx, input, outputFilePath, globalQuality, maxBitrate, needVideoFilter, targetCodec)
-	return runFFmpeg(ctx, "single-file encode", output.GetArgs())
+	output := monoFileFFOutput(ctx, input, outputFilePath, globalQuality, needVideoFilter, targetCodec)
+	return runEncode(ctx, "single-file encode", output.GetArgs(), targetCodec)
 }
 
-func multiFileFFPipeline(ctx context.Context, task ParsedTranscodingTaskInput, outputFilePath string, globalQuality int, maxBitrate uint, fps float64, canvas MaxResolution, hasAudio bool, targetCodec Codec) error {
+func multiFileFFPipeline(ctx context.Context, task ParsedTranscodingTaskInput, outputFilePath string, globalQuality int, fps float64, canvas MaxResolution, hasAudio bool, targetCodec Codec) error {
 	if canvas.Width < 2 || canvas.Height < 2 {
 		return fmt.Errorf("invalid concat canvas: %dx%d", canvas.Width, canvas.Height)
 	}
@@ -375,9 +372,9 @@ func multiFileFFPipeline(ctx context.Context, task ParsedTranscodingTaskInput, o
 	if hasAudio {
 		args = append(args, "-map", "[audio]", "-c:a", "aac")
 	}
-	args = append(args, ffmpeg.ConvertKwargsToCmdLineArgs(encoderArgs(outputFilePath, globalQuality, maxBitrate, targetCodec))...)
-	args = append(args, "-y", outputFilePath)
-	return runFFmpeg(ctx, "concat encode", args)
+	args = append(args, ffmpeg.ConvertKwargsToCmdLineArgs(encoderArgs(globalQuality, targetCodec))...)
+	args = append(args, outputFilePath)
+	return runEncode(ctx, "concat encode", args, targetCodec)
 }
 
 func getOutputFilePathAndName(inputFilePath string) (string, string) {
@@ -390,37 +387,6 @@ func getOutputFilePathAndName(inputFilePath string) (string, string) {
 		return dir + baseName + ext, baseName + ext
 	}
 	return dir + baseName + ".mkv", baseName + ".mkv"
-}
-
-func maxBitrateForQualityLevel(videoInfo VideoInfo, level TargetQualityLevel) uint {
-	// for standard 4k:
-	// - low quality: 2 Mbps
-	// - medium quality: 5 Mbps
-	// - high quality: 10 Mbps
-	// for 1080p:
-	// - low quality: 1 Mbps
-	// - medium quality: 3 Mbps
-	// - high quality: 5 Mbps
-	// for 720p:
-	// - low quality: 0.5 Mbps
-	// - medium quality: 1.5 Mbps
-	// - high quality: 3 Mbps
-	// we use the resolution to determine the bitrate, and we use the target quality level to determine the multiplier for the bitrate
-
-	pixels := float64(videoInfo.Width * videoInfo.Height)
-	sqrtPixels := math.Sqrt(pixels)
-
-	var multiplier float64
-	switch level {
-	case TargetQualityLow:
-		multiplier = 700.0
-	case TargetQualityMedium:
-		multiplier = 1800.0
-	case TargetQualityHigh:
-		multiplier = 3500.0
-	}
-
-	return uint(sqrtPixels * multiplier)
 }
 
 // Dispatch dispatches a transcoding task to the worker. Return (needTranscode, error)
